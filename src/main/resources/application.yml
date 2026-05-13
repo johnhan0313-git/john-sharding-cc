@@ -1,0 +1,293 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: sharding-jdbc-demo
+
+  # ShardingSphere 配置（分库分表 + 读写分离 + 数据加密 + 数据脱敏 + 影子库 + 分布式事务）
+  shardingsphere:
+    # 数据源配置（增加了影子库：shadow_ds0 / shadow_ds1）
+    datasource:
+      names: ds0-master,ds0-slave0,ds1-master,ds1-slave0,shadow-ds0,shadow-ds1
+
+      # 数据源 0 - 主库
+      ds0-master:
+        type: com.alibaba.druid.pool.DruidDataSource
+        driver-class-name: com.mysql.cj.jdbc.Driver
+        url: jdbc:mysql://localhost:3306/ecommerce_db0?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai
+        username: root
+        password: root
+
+      # 数据源 0 - 从库
+      ds0-slave0:
+        type: com.alibaba.druid.pool.DruidDataSource
+        driver-class-name: com.mysql.cj.jdbc.Driver
+        url: jdbc:mysql://localhost:3306/ecommerce_db0_slave?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai
+        username: root
+        password: root
+
+      # 数据源 1 - 主库
+      ds1-master:
+        type: com.alibaba.druid.pool.DruidDataSource
+        driver-class-name: com.mysql.cj.jdbc.Driver
+        url: jdbc:mysql://localhost:3306/ecommerce_db1?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai
+        username: root
+        password: root
+
+      # 数据源 1 - 从库
+      ds1-slave0:
+        type: com.alibaba.druid.pool.DruidDataSource
+        driver-class-name: com.mysql.cj.jdbc.Driver
+        url: jdbc:mysql://localhost:3306/ecommerce_db1_slave?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai
+        username: root
+        password: root
+
+      # 影子库 0 - 压测流量写入（与真实库 Schema 完全一致）
+      shadow-ds0:
+        type: com.alibaba.druid.pool.DruidDataSource
+        driver-class-name: com.mysql.cj.jdbc.Driver
+        url: jdbc:mysql://localhost:3306/ecommerce_db0_shadow?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai
+        username: root
+        password: root
+
+      # 影子库 1 - 压测流量写入
+      shadow-ds1:
+        type: com.alibaba.druid.pool.DruidDataSource
+        driver-class-name: com.mysql.cj.jdbc.Driver
+        url: jdbc:mysql://localhost:3306/ecommerce_db1_shadow?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai
+        username: root
+        password: root
+
+    # 规则配置
+    rules:
+      # ========================================
+      # 1. 读写分离规则
+      # ========================================
+      readwrite-splitting:
+        data-sources:
+          ds0:
+            type: Static
+            props:
+              write-data-source-name: ds0-master
+              read-data-source-names: ds0-slave0
+            load-balancer-name: round-robin
+          ds1:
+            type: Static
+            props:
+              write-data-source-name: ds1-master
+              read-data-source-names: ds1-slave0
+            load-balancer-name: round-robin
+        load-balancers:
+          round-robin:
+            type: ROUND_ROBIN
+
+      # ========================================
+      # 2. 分库分表规则
+      # ========================================
+      sharding:
+        tables:
+          t_order:
+            actual-data-nodes: ds$->{0..1}.t_order_$->{0..1}
+            database-strategy:
+              standard:
+                sharding-column: user_id
+                sharding-algorithm-name: database-inline
+            table-strategy:
+              standard:
+                sharding-column: order_id
+                sharding-algorithm-name: table-inline
+            key-generate-strategy:
+              column: order_id
+              key-generator-name: snowflake
+
+          t_order_item:
+            actual-data-nodes: ds$->{0..1}.t_order_item_$->{0..1}
+            database-strategy:
+              standard:
+                sharding-column: user_id
+                sharding-algorithm-name: database-inline
+            table-strategy:
+              standard:
+                sharding-column: order_id
+                sharding-algorithm-name: table-inline
+            key-generate-strategy:
+              column: order_item_id
+              key-generator-name: snowflake
+
+          t_user:
+            actual-data-nodes: ds$->{0..1}.t_user
+
+        binding-tables:
+          - t_order,t_order_item
+
+        broadcast-tables:
+          - t_user
+
+        sharding-algorithms:
+          database-inline:
+            type: INLINE
+            props:
+              algorithm-expression: ds$->{user_id % 2}
+          table-inline:
+            type: INLINE
+            props:
+              algorithm-expression: t_order_$->{order_id % 2}
+
+        key-generators:
+          snowflake:
+            type: SNOWFLAKE
+
+      # ========================================
+      # 3. 数据加密规则（列级透明加解密，应用无感知）
+      #    - phone / address / id_card / bank_card 使用 AES 加密存储
+      #    - 密文写入 *_cipher 列，明文查询会自动解密
+      # ========================================
+      encrypt:
+        tables:
+          t_user:
+            columns:
+              phone:
+                cipher:
+                  name: phone_cipher
+                  encryptor-name: aes-encryptor
+              address:
+                cipher:
+                  name: address_cipher
+                  encryptor-name: aes-encryptor
+              id_card:
+                cipher:
+                  name: id_card_cipher
+                  encryptor-name: aes-encryptor
+              bank_card:
+                cipher:
+                  name: bank_card_cipher
+                  encryptor-name: aes-encryptor
+        encryptors:
+          aes-encryptor:
+            type: AES
+            props:
+              aes-key-value: 1234567890abcdef
+              digest-algorithm-name: SHA-1
+
+      # ========================================
+      # 4. 数据脱敏规则（查询结果按规则掩码，源数据不变）
+      #    - phone: 保留前 3 后 4 位（138****1234）
+      #    - id_card: 保留前 4 后 4 位（4101********1234）
+      #    - bank_card: 仅显示后 4 位（************1234）
+      #    - email: @ 前保留首字母
+      # ========================================
+      mask:
+        tables:
+          t_user:
+            columns:
+              phone:
+                mask-algorithm: phone-mask
+              id_card:
+                mask-algorithm: id-card-mask
+              bank_card:
+                mask-algorithm: bank-card-mask
+              email:
+                mask-algorithm: email-mask
+        mask-algorithms:
+          phone-mask:
+            type: MASK_FROM_X_TO_Y
+            props:
+              from-x: 3
+              to-y: 6
+              replace-char: '*'
+          id-card-mask:
+            type: MASK_FROM_X_TO_Y
+            props:
+              from-x: 4
+              to-y: 13
+              replace-char: '*'
+          bank-card-mask:
+            type: KEEP_LAST_N
+            props:
+              n: 4
+              replace-char: '*'
+          email-mask:
+            type: MASK_BEFORE_SPECIAL_CHARS
+            props:
+              special-chars: '@'
+              replace-char: '*'
+
+      # ========================================
+      # 5. 影子库规则（压测流量识别 → 写入影子库，生产库数据零污染）
+      #    识别方式：SQL Hint（SQLHintShadowAlgorithm），业务代码通过 HintManager
+      #    或列值匹配（ColumnValueMatchShadowAlgorithm）触发
+      # ========================================
+      shadow:
+        data-sources:
+          shadow-data-source-0:
+            production-data-source-name: ds0
+            shadow-data-source-name: shadow-ds0
+          shadow-data-source-1:
+            production-data-source-name: ds1
+            shadow-data-source-name: shadow-ds1
+        tables:
+          t_order:
+            data-source-names:
+              - shadow-data-source-0
+              - shadow-data-source-1
+            shadow-algorithm-names:
+              - sql-hint-algorithm
+              - user-id-value-match-algorithm
+          t_order_item:
+            data-source-names:
+              - shadow-data-source-0
+              - shadow-data-source-1
+            shadow-algorithm-names:
+              - sql-hint-algorithm
+              - user-id-value-match-algorithm
+          t_user:
+            data-source-names:
+              - shadow-data-source-0
+              - shadow-data-source-1
+            shadow-algorithm-names:
+              - sql-hint-algorithm
+        shadow-algorithms:
+          # 基于 Hint 的影子算法：代码通过 HintManager 设置 shadow=true
+          sql-hint-algorithm:
+            type: SQL_HINT
+          # 基于列值匹配的影子算法：user_id 以 9999 开头视为压测流量
+          user-id-value-match-algorithm:
+            type: VALUE_MATCH
+            props:
+              column: user_id
+              operation: insert
+              value: '9999'
+
+    # ========================================
+    # 属性配置
+    # ========================================
+    props:
+      sql-show: true
+      # 允许 Hint 范围内的查询
+      sql-federation-type: NONE
+
+  # ========================================
+  # 6. 分布式事务（XA 强一致：跨分片 ACID，失败全部回滚）
+  #    使用方式：@ShardingSphereTransactionType(TransactionType.XA)
+  #    （本项目通过 shardingsphere-transaction-xa-core + Atomikos 提供）
+  # ========================================
+  main:
+    allow-bean-definition-overriding: true
+
+# ShardingSphere 全局事务类型（LOCAL / XA / BASE），可由方法级 @ShardingSphereTransactionType 覆盖
+sharding:
+  transaction:
+    type: LOCAL
+
+# MyBatis Plus 配置
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: none
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0

@@ -1,0 +1,85 @@
+spring:
+  application:
+    name: sharding-jdbc-demo-test
+
+  shardingsphere:
+    datasource:
+      names: ds0,ds1
+
+      ds0:
+        type: com.zaxxer.hikari.HikariDataSource
+        driver-class-name: org.h2.Driver
+        jdbc-url: jdbc:h2:mem:ds0;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=false;INIT=RUNSCRIPT FROM 'classpath:schema-ds0.sql'
+        username: sa
+        password:
+
+      ds1:
+        type: com.zaxxer.hikari.HikariDataSource
+        driver-class-name: org.h2.Driver
+        jdbc-url: jdbc:h2:mem:ds1;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=false;INIT=RUNSCRIPT FROM 'classpath:schema-ds1.sql'
+        username: sa
+        password:
+
+    rules:
+      sharding:
+        tables:
+          t_order:
+            actual-data-nodes: ds$->{0..1}.t_order_$->{0..1}
+            database-strategy:
+              standard:
+                sharding-column: user_id
+                sharding-algorithm-name: database-inline
+            table-strategy:
+              standard:
+                sharding-column: order_id
+                sharding-algorithm-name: table-inline
+            key-generate-strategy:
+              column: order_id
+              key-generator-name: snowflake
+
+          t_order_item:
+            actual-data-nodes: ds$->{0..1}.t_order_item_$->{0..1}
+            database-strategy:
+              standard:
+                sharding-column: user_id
+                sharding-algorithm-name: database-inline
+            table-strategy:
+              standard:
+                sharding-column: order_id
+                sharding-algorithm-name: table-inline
+            key-generate-strategy:
+              column: order_item_id
+              key-generator-name: snowflake
+
+          t_user:
+            actual-data-nodes: ds$->{0..1}.t_user
+
+        binding-tables:
+          - t_order,t_order_item
+
+        broadcast-tables:
+          - t_user
+
+        sharding-algorithms:
+          database-inline:
+            type: INLINE
+            props:
+              algorithm-expression: ds$->{user_id % 2}
+          table-inline:
+            type: INLINE
+            props:
+              algorithm-expression: t_order_$->{order_id % 2}
+
+        key-generators:
+          snowflake:
+            type: SNOWFLAKE
+
+    props:
+      sql-show: true
+
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+  global-config:
+    db-config:
+      id-type: none
